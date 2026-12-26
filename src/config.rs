@@ -34,6 +34,7 @@ pub fn load_config() -> LauncherConfig {
     LauncherConfig {
         install_root: default_install_root().to_string_lossy().to_string(),
         selected_branches: HashMap::new(),
+        launch_args: HashMap::new(),
         discord_client_id_override: String::new(),
         discord_invite_override: String::new(),
     }

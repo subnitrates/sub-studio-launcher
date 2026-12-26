@@ -11,7 +11,7 @@ use crate::updater::{
     install_or_update_game, is_newer_version, self_update_launcher, uninstall_game,
     verify_game_files,
 };
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Stroke, Vec2};
 use std::collections::HashMap;
 use std::process::{Child, Command};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -140,7 +140,12 @@ impl SubStudioApp {
         });
     }
 
-    fn refresh_game_metadata(&mut self, game: &GameEntry, branch_override: Option<String>, ctx: egui::Context) {
+    fn refresh_game_metadata(
+        &mut self,
+        game: &GameEntry,
+        branch_override: Option<String>,
+        ctx: egui::Context,
+    ) {
         let selected_branch = branch_override
             .or_else(|| self.config.selected_branches.get(&game.id).cloned())
             .unwrap_or_else(|| game.default_branch.clone());
@@ -166,10 +171,11 @@ impl SubStudioApp {
                 Err(_) => vec![default_branch.clone()],
             };
 
-            let (release, error) = match fetch_release_for_branch(&repo, &selected_branch, &default_branch) {
-                Ok(r) => (r, None),
-                Err(e) => (None, Some(e)),
-            };
+            let (release, error) =
+                match fetch_release_for_branch(&repo, &selected_branch, &default_branch) {
+                    Ok(r) => (r, None),
+                    Err(e) => (None, Some(e)),
+                };
 
             let _ = tx.send(WorkerEvent::GameMetadataLoaded {
                 game_id,
@@ -274,7 +280,15 @@ impl SubStudioApp {
             return;
         }
 
-        match Command::new(&exe_path).current_dir(&dir).spawn() {
+        let mut cmd = Command::new(&exe_path);
+        cmd.current_dir(&dir);
+        if let Some(raw_args) = self.config.launch_args.get(&game.id) {
+            for arg in raw_args.split_whitespace() {
+                cmd.arg(arg);
+            }
+        }
+
+        match cmd.spawn() {
             Ok(child) => {
                 self.discord.set_playing(&game.name, branch);
                 self.running_game = Some(RunningGame {
@@ -363,7 +377,7 @@ impl SubStudioApp {
                         } else {
                             self.status_banner = Some((
                                 format!(
-                                    "Verify found {} missing and {} corrupted files. Click Update/Repair.",
+                                    "Verify found {} missing and {} corrupted files. Click Repair.",
                                     report.missing.len(),
                                     report.corrupted.len()
                                 ),
@@ -379,7 +393,6 @@ impl SubStudioApp {
             }
         }
 
-        // Check if running game process exited.
         if let Some(mut running) = self.running_game.take() {
             match running.child.try_wait() {
                 Ok(Some(_status)) => {
@@ -401,19 +414,26 @@ impl eframe::App for SubStudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events(ctx);
 
-        // Top launcher self-update banner if a newer launcher release is available.
+        // Top launcher self-update banner.
         if let Some(rel) = self.launcher_update.clone() {
             egui::TopBottomPanel::top("launcher_update_banner")
                 .frame(
                     egui::Frame::new()
-                        .fill(Color32::from_rgb(30, 58, 138))
-                        .inner_margin(Margin::symmetric(16, 10)),
+                        .fill(Color32::from_rgb(23, 37, 84))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 189, 248)))
+                        .inner_margin(Margin::symmetric(18, 10)),
                 )
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
+                        render_pill(
+                            ui,
+                            "UPDATE",
+                            Color32::from_rgb(56, 189, 248),
+                            Color32::from_rgb(15, 23, 42),
+                        );
                         ui.label(
                             RichText::new(format!(
-                                "Sub Studio Launcher {} is available (you are on v{}).",
+                                "Sub Studio Launcher {} is available (installed: v{}).",
                                 rel.tag_name,
                                 env!("CARGO_PKG_VERSION")
                             ))
@@ -430,6 +450,7 @@ impl eframe::App for SubStudioApp {
                                             .strong()
                                             .color(Color32::from_rgb(15, 23, 42)),
                                     )
+                                    .corner_radius(CornerRadius::same(6))
                                     .fill(Color32::from_rgb(56, 189, 248)),
                                 )
                                 .clicked()
@@ -443,59 +464,95 @@ impl eframe::App for SubStudioApp {
 
         // Left sidebar.
         egui::SidePanel::left("sidebar")
-            .exact_width(240.0)
+            .exact_width(256.0)
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(20, 25, 35))
-                    .inner_margin(Margin::same(16)),
+                    .fill(Color32::from_rgb(16, 21, 30))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(30, 41, 59)))
+                    .inner_margin(Margin::same(18)),
             )
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("SUB STUDIO")
-                        .size(22.0)
-                        .strong()
-                        .color(Color32::from_rgb(56, 189, 248)),
-                );
-                ui.label(
-                    RichText::new("GAME LAUNCHER")
-                        .size(11.0)
-                        .color(Color32::from_rgb(148, 163, 184)),
-                );
+                ui.horizontal(|ui| {
+                    // Mini geometric brand badge
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(28.0, 28.0), egui::Sense::hover());
+                    let p = ui.painter();
+                    p.rect_filled(rect, CornerRadius::same(6), Color32::from_rgb(30, 41, 59));
+                    p.rect_stroke(
+                        rect,
+                        CornerRadius::same(6),
+                        Stroke::new(1.5_f32, Color32::from_rgb(56, 189, 248)),
+                        egui::StrokeKind::Inside,
+                    );
+                    p.line_segment(
+                        [
+                            Pos2::new(rect.left() + 7.0, rect.top() + 7.0),
+                            Pos2::new(rect.right() - 7.0, rect.bottom() - 7.0),
+                        ],
+                        Stroke::new(2.5_f32, Color32::WHITE),
+                    );
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("SUB STUDIO")
+                                .size(19.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                        );
+                        ui.label(
+                            RichText::new("GAME LAUNCHER")
+                                .size(10.0)
+                                .color(Color32::from_rgb(56, 189, 248)),
+                        );
+                    });
+                });
+
                 ui.add_space(16.0);
                 ui.separator();
-                ui.add_space(10.0);
+                ui.add_space(12.0);
 
                 ui.label(
-                    RichText::new("LIBRARY")
+                    RichText::new("GAMES")
                         .size(11.0)
                         .strong()
                         .color(Color32::from_rgb(148, 163, 184)),
                 );
-                ui.add_space(6.0);
+                ui.add_space(8.0);
 
                 if let Some(catalog) = self.catalog.clone() {
                     for game in &catalog.games {
                         let is_selected = matches!(self.active_view, ActiveView::Library)
                             && self.selected_game_id.as_deref() == Some(&game.id);
                         let (dot_color, status_text) = self.game_status_indicator(game);
+                        let accent = parse_hex_color(&game.accent_hex);
 
                         let fill = if is_selected {
-                            Color32::from_rgb(30, 41, 59)
+                            Color32::from_rgb(28, 38, 56)
                         } else {
-                            Color32::TRANSPARENT
+                            Color32::from_rgb(20, 26, 38)
+                        };
+                        let border = if is_selected {
+                            Stroke::new(1.0_f32, accent)
+                        } else {
+                            Stroke::new(1.0_f32, Color32::from_rgb(30, 41, 59))
                         };
 
                         let resp = egui::Frame::new()
                             .fill(fill)
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(10, 8))
+                            .stroke(border)
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(12, 10))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new("*").size(16.0).color(dot_color));
+                                    let (dot_rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(10.0, 10.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().circle_filled(dot_rect.center(), 4.5, dot_color);
+                                    ui.add_space(4.0);
                                     ui.vertical(|ui| {
                                         ui.label(
                                             RichText::new(&game.name)
+                                                .size(14.0)
                                                 .strong()
                                                 .color(Color32::WHITE),
                                         );
@@ -514,28 +571,45 @@ impl eframe::App for SubStudioApp {
                             self.selected_game_id = Some(game.id.clone());
                             self.active_view = ActiveView::Library;
                         }
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                     }
                 } else {
-                    ui.spinner();
-                    ui.label("Loading catalog...");
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Loading catalog...");
+                    });
                 }
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.label(
-                        RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                            .size(11.0)
-                            .color(Color32::from_rgb(100, 116, 139)),
-                    );
-                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                .size(11.0)
+                                .color(Color32::from_rgb(100, 116, 139)),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(egui::Button::new(RichText::new("GitHub").size(11.0)).frame(false))
+                                .clicked()
+                            {
+                                let _ = open::that("https://github.com/subnitrates/sub-studio-launcher");
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
 
                     let discord_url = self.effective_discord_invite();
                     if !discord_url.is_empty() {
                         if ui
                             .add_sized(
-                                [ui.available_width(), 32.0],
-                                egui::Button::new("Join Discord")
-                                    .fill(Color32::from_rgb(88, 101, 242)),
+                                [ui.available_width(), 34.0],
+                                egui::Button::new(
+                                    RichText::new("Join Discord Community")
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .corner_radius(CornerRadius::same(8))
+                                .fill(Color32::from_rgb(88, 101, 242)),
                             )
                             .clicked()
                         {
@@ -544,18 +618,30 @@ impl eframe::App for SubStudioApp {
                         ui.add_space(6.0);
                     }
 
+                    let settings_active = matches!(self.active_view, ActiveView::Settings);
                     if ui
-                        .add_sized([ui.available_width(), 32.0], egui::Button::new("Settings"))
+                        .add_sized(
+                            [ui.available_width(), 34.0],
+                            egui::Button::new("Settings")
+                                .corner_radius(CornerRadius::same(8))
+                                .fill(if settings_active {
+                                    Color32::from_rgb(38, 52, 74)
+                                } else {
+                                    Color32::from_rgb(24, 32, 46)
+                                }),
+                        )
                         .clicked()
                     {
                         self.active_view = ActiveView::Settings;
                     }
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
 
                     if ui
                         .add_sized(
-                            [ui.available_width(), 32.0],
-                            egui::Button::new("Check for Updates"),
+                            [ui.available_width(), 34.0],
+                            egui::Button::new("Check for Updates")
+                                .corner_radius(CornerRadius::same(8))
+                                .fill(Color32::from_rgb(24, 32, 46)),
                         )
                         .clicked()
                     {
@@ -568,23 +654,34 @@ impl eframe::App for SubStudioApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(14, 17, 23))
+                    .fill(Color32::from_rgb(11, 15, 22))
                     .inner_margin(Margin::same(24)),
             )
             .show(ctx, |ui| {
-                if let Some((msg, is_err)) = &self.status_banner {
-                    let bg = if *is_err {
-                        Color32::from_rgb(127, 29, 29)
+                if let Some((msg, is_err)) = self.status_banner.clone() {
+                    let (bg, border) = if is_err {
+                        (Color32::from_rgb(69, 18, 24), Color32::from_rgb(220, 38, 38))
                     } else {
-                        Color32::from_rgb(20, 83, 45)
+                        (Color32::from_rgb(14, 52, 34), Color32::from_rgb(34, 197, 94))
                     };
                     egui::Frame::new()
                         .fill(bg)
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(12, 8))
+                        .stroke(Stroke::new(1.0_f32, border))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(14, 9))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(RichText::new(msg).color(Color32::WHITE));
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&msg).color(Color32::WHITE));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.small_button("Dismiss").clicked() {
+                                            self.status_banner = None;
+                                        }
+                                    },
+                                );
+                            });
                         });
                     ui.add_space(12.0);
                 }
@@ -650,283 +747,330 @@ impl SubStudioApp {
             .cloned()
             .unwrap_or_default();
         let installed = self.installed_states.get(&game.id).cloned();
+        let accent = parse_hex_color(&game.accent_hex);
 
-        // Hero card.
-        egui::Frame::new()
-            .fill(Color32::from_rgb(24, 31, 44))
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(45, 55, 72)))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(20))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(&game.name)
-                                .size(30.0)
-                                .strong()
-                                .color(Color32::WHITE),
-                        );
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(&game.tagline)
-                                .size(14.0)
-                                .color(Color32::from_rgb(203, 213, 225)),
-                        );
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            for tag in &game.tags {
-                                egui::Frame::new()
-                                    .fill(Color32::from_rgb(30, 41, 59))
-                                    .corner_radius(CornerRadius::same(4))
-                                    .inner_margin(Margin::symmetric(8, 3))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new(tag)
-                                                .size(11.0)
-                                                .color(Color32::from_rgb(56, 189, 248)),
-                                        );
-                                    });
-                            }
+        // Hero card with accent top border & custom visual header.
+        let hero_frame = egui::Frame::new()
+            .fill(Color32::from_rgb(20, 27, 39))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(38, 50, 68)))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::same(22));
+
+        let hero_resp = hero_frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+
+            // Top row: Title + Status Pill
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(&game.name)
+                        .size(32.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+                ui.add_space(10.0);
+                let (pill_col, pill_txt) = self.game_status_indicator(&game);
+                render_pill(ui, &pill_txt.to_uppercase(), pill_col, Color32::from_rgb(15, 23, 42));
+            });
+
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(&game.tagline)
+                    .size(14.0)
+                    .color(Color32::from_rgb(203, 213, 225)),
+            );
+            ui.add_space(10.0);
+
+            ui.horizontal(|ui| {
+                for tag in &game.tags {
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(28, 39, 58))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(45, 62, 88)))
+                        .corner_radius(CornerRadius::same(5))
+                        .inner_margin(Margin::symmetric(9, 3))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(tag).size(11.0).strong().color(accent));
                         });
-                    });
-                });
+                }
+            });
 
-                ui.add_space(16.0);
-                ui.separator();
-                ui.add_space(14.0);
+            ui.add_space(16.0);
+            ui.separator();
+            ui.add_space(14.0);
 
-                // Branch selector + version info row.
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Branch / Channel:")
-                            .strong()
-                            .color(Color32::from_rgb(203, 213, 225)),
-                    );
+            // Channel / Branch row + version info
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Branch / Channel:")
+                        .strong()
+                        .color(Color32::from_rgb(203, 213, 225)),
+                );
 
-                    let current_branch = remote.selected_branch.clone();
-                    let mut chosen_branch = current_branch.clone();
-                    egui::ComboBox::from_id_salt(format!("branch_{}", game.id))
-                        .selected_text(if current_branch == game.default_branch {
-                            format!("{current_branch} (Stable)")
-                        } else {
-                            format!("{current_branch} (Beta)")
-                        })
-                        .show_ui(ui, |ui| {
-                            for b in &remote.branches {
-                                let label = if *b == game.default_branch {
-                                    format!("{b} (Stable)")
-                                } else {
-                                    format!("{b} (Beta)")
-                                };
-                                ui.selectable_value(&mut chosen_branch, b.clone(), label);
-                            }
-                        });
-
-                    if chosen_branch != current_branch {
-                        self.refresh_game_metadata(&game, Some(chosen_branch), ctx.clone());
-                    }
-
-                    ui.add_space(16.0);
-                    let inst_text = installed
-                        .as_ref()
-                        .map(|i| format!("Installed: {} ({})", i.version_tag, i.branch))
-                        .unwrap_or_else(|| "Installed: None".to_string());
-                    ui.label(RichText::new(inst_text).color(Color32::from_rgb(148, 163, 184)));
-
-                    ui.add_space(12.0);
-                    let rem_text = remote
-                        .latest_release
-                        .as_ref()
-                        .map(|r| format!("Latest: {}", r.tag_name))
-                        .unwrap_or_else(|| "Latest: None".to_string());
-                    ui.label(RichText::new(rem_text).color(Color32::from_rgb(56, 189, 248)));
-                });
-
-                ui.add_space(16.0);
-
-                // Primary action bar (mandatory update enforced before Play).
-                let is_busy = self.active_progress.is_some();
-                let is_running = self
-                    .running_game
-                    .as_ref()
-                    .map(|r| r.game_id == game.id)
-                    .unwrap_or(false);
-
-                let needs_update = match (&installed, &remote.latest_release) {
-                    (Some(inst), Some(rel)) => {
-                        inst.version_tag != rel.tag_name || inst.branch != remote.selected_branch
-                    }
-                    _ => false,
-                };
-
-                let is_corrupted = self
-                    .verify_reports
-                    .get(&game.id)
-                    .map(|r| !r.is_healthy())
-                    .unwrap_or(false);
-
-                ui.horizontal(|ui| {
-                    if is_running {
-                        ui.add_enabled(
-                            false,
-                            egui::Button::new(RichText::new("RUNNING...").size(16.0).strong())
-                                .min_size(Vec2::new(180.0, 44.0)),
-                        );
-                    } else if remote.is_loading {
-                        ui.spinner();
-                        ui.label("Checking repository for updates...");
-                    } else if let Some(rel) = remote.latest_release.clone() {
-                        if installed.is_none() {
-                            if ui
-                                .add_enabled(
-                                    !is_busy,
-                                    egui::Button::new(
-                                        RichText::new("INSTALL")
-                                            .size(16.0)
-                                            .strong()
-                                            .color(Color32::from_rgb(15, 23, 42)),
-                                    )
-                                    .fill(Color32::from_rgb(56, 189, 248))
-                                    .min_size(Vec2::new(180.0, 44.0)),
-                                )
-                                .clicked()
-                            {
-                                self.start_game_install_or_update(
-                                    game.clone(),
-                                    remote.selected_branch.clone(),
-                                    rel,
-                                    ctx.clone(),
-                                );
-                            }
-                        } else if needs_update || is_corrupted {
-                            let btn_text = if is_corrupted {
-                                "REPAIR REQUIRED"
+                let current_branch = remote.selected_branch.clone();
+                let mut chosen_branch = current_branch.clone();
+                egui::ComboBox::from_id_salt(format!("branch_{}", game.id))
+                    .selected_text(if current_branch == game.default_branch {
+                        format!("{current_branch} (Stable)")
+                    } else {
+                        format!("{current_branch} (Beta)")
+                    })
+                    .show_ui(ui, |ui| {
+                        for b in &remote.branches {
+                            let label = if *b == game.default_branch {
+                                format!("{b} (Stable)")
                             } else {
-                                "UPDATE REQUIRED"
+                                format!("{b} (Beta)")
                             };
-                            if ui
-                                .add_enabled(
-                                    !is_busy,
-                                    egui::Button::new(
-                                        RichText::new(btn_text)
-                                            .size(16.0)
-                                            .strong()
-                                            .color(Color32::from_rgb(15, 23, 42)),
-                                    )
-                                    .fill(Color32::from_rgb(245, 158, 11))
-                                    .min_size(Vec2::new(200.0, 44.0)),
-                                )
-                                .clicked()
-                            {
-                                self.start_game_install_or_update(
-                                    game.clone(),
-                                    remote.selected_branch.clone(),
-                                    rel,
-                                    ctx.clone(),
-                                );
-                            }
-                            ui.label(
-                                RichText::new(
-                                    "An update is required on this branch before launching.",
-                                )
-                                .color(Color32::from_rgb(251, 191, 36)),
-                            );
-                        } else if ui
+                            ui.selectable_value(&mut chosen_branch, b.clone(), label);
+                        }
+                    });
+
+                if chosen_branch != current_branch {
+                    self.refresh_game_metadata(&game, Some(chosen_branch), ctx.clone());
+                }
+
+                ui.add_space(16.0);
+                let inst_text = installed
+                    .as_ref()
+                    .map(|i| format!("Installed: {} ({})", i.version_tag, i.branch))
+                    .unwrap_or_else(|| "Installed: None".to_string());
+                ui.label(RichText::new(inst_text).color(Color32::from_rgb(148, 163, 184)));
+
+                ui.add_space(12.0);
+                let rem_text = remote
+                    .latest_release
+                    .as_ref()
+                    .map(|r| format!("Latest: {}", r.tag_name))
+                    .unwrap_or_else(|| "Latest: None".to_string());
+                ui.label(RichText::new(rem_text).strong().color(accent));
+            });
+
+            ui.add_space(16.0);
+
+            // Primary action bar (mandatory update enforced before Play).
+            let is_busy = self.active_progress.is_some();
+            let is_running = self
+                .running_game
+                .as_ref()
+                .map(|r| r.game_id == game.id)
+                .unwrap_or(false);
+
+            let needs_update = match (&installed, &remote.latest_release) {
+                (Some(inst), Some(rel)) => {
+                    inst.version_tag != rel.tag_name || inst.branch != remote.selected_branch
+                }
+                _ => false,
+            };
+
+            let is_corrupted = self
+                .verify_reports
+                .get(&game.id)
+                .map(|r| !r.is_healthy())
+                .unwrap_or(false);
+
+            ui.horizontal(|ui| {
+                if is_running {
+                    ui.add_enabled(
+                        false,
+                        egui::Button::new(RichText::new("RUNNING...").size(16.0).strong())
+                            .corner_radius(CornerRadius::same(8))
+                            .min_size(Vec2::new(190.0, 46.0)),
+                    );
+                } else if remote.is_loading {
+                    ui.spinner();
+                    ui.label("Checking GitHub releases...");
+                } else if let Some(rel) = remote.latest_release.clone() {
+                    if installed.is_none() {
+                        if ui
                             .add_enabled(
                                 !is_busy,
                                 egui::Button::new(
-                                    RichText::new("PLAY")
+                                    RichText::new("INSTALL")
                                         .size(16.0)
                                         .strong()
                                         .color(Color32::from_rgb(15, 23, 42)),
                                 )
-                                .fill(Color32::from_rgb(34, 197, 94))
-                                .min_size(Vec2::new(180.0, 44.0)),
+                                .corner_radius(CornerRadius::same(8))
+                                .fill(accent)
+                                .min_size(Vec2::new(190.0, 46.0)),
                             )
                             .clicked()
                         {
-                            self.launch_game(&game, &remote.selected_branch);
-                        }
-                    } else {
-                        ui.add_enabled(
-                            false,
-                            egui::Button::new(
-                                RichText::new("NO BUILD PUBLISHED").size(14.0).strong(),
-                            )
-                            .min_size(Vec2::new(200.0, 44.0)),
-                        );
-                        if let Some(err) = &remote.error {
-                            ui.label(RichText::new(err).color(Color32::from_rgb(248, 113, 113)));
-                        } else {
-                            ui.label(
-                                RichText::new(format!(
-                                    "No release found for branch '{}' yet. Push a tag or branch build to GitHub.",
-                                    remote.selected_branch
-                                ))
-                                .color(Color32::from_rgb(148, 163, 184)),
+                            self.start_game_install_or_update(
+                                game.clone(),
+                                remote.selected_branch.clone(),
+                                rel,
+                                ctx.clone(),
                             );
                         }
+                    } else if needs_update || is_corrupted {
+                        let btn_text = if is_corrupted {
+                            "REPAIR REQUIRED"
+                        } else {
+                            "UPDATE REQUIRED"
+                        };
+                        if ui
+                            .add_enabled(
+                                !is_busy,
+                                egui::Button::new(
+                                    RichText::new(btn_text)
+                                        .size(16.0)
+                                        .strong()
+                                        .color(Color32::from_rgb(15, 23, 42)),
+                                )
+                                .corner_radius(CornerRadius::same(8))
+                                .fill(Color32::from_rgb(245, 158, 11))
+                                .min_size(Vec2::new(210.0, 46.0)),
+                            )
+                            .clicked()
+                        {
+                            self.start_game_install_or_update(
+                                game.clone(),
+                                remote.selected_branch.clone(),
+                                rel,
+                                ctx.clone(),
+                            );
+                        }
+                        ui.label(
+                            RichText::new("Update required before launching this branch.")
+                                .color(Color32::from_rgb(251, 191, 36)),
+                        );
+                    } else if ui
+                        .add_enabled(
+                            !is_busy,
+                            egui::Button::new(
+                                RichText::new("PLAY")
+                                    .size(16.0)
+                                    .strong()
+                                    .color(Color32::from_rgb(15, 23, 42)),
+                            )
+                            .corner_radius(CornerRadius::same(8))
+                            .fill(Color32::from_rgb(34, 197, 94))
+                            .min_size(Vec2::new(190.0, 46.0)),
+                        )
+                        .clicked()
+                    {
+                        self.launch_game(&game, &remote.selected_branch);
                     }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if installed.is_some() {
-                            if ui.button("Uninstall").clicked() {
-                                match uninstall_game(&self.config, &game.id) {
-                                    Ok(()) => {
-                                        self.installed_states.remove(&game.id);
-                                        self.verify_reports.remove(&game.id);
-                                        self.status_banner =
-                                            Some((format!("Uninstalled {}.", game.name), false));
-                                    }
-                                    Err(e) => self.status_banner = Some((e, true)),
-                                }
-                            }
-                            if ui.button("Verify Files").clicked() {
-                                self.start_verify(game.id.clone(), ctx.clone());
-                            }
-                            if ui.button("Open Folder").clicked() {
-                                let dir = game_install_dir(&self.config, &game.id);
-                                let _ = open::that(dir);
-                            }
-                        }
-                        if ui.button("GitHub Repo").clicked() {
-                            let _ = open::that(format!("https://github.com/{}", game.repo));
-                        }
-                    });
-                });
-
-                // Progress bar if downloading/extracting.
-                if let Some((_target, progress)) = &self.active_progress {
-                    ui.add_space(12.0);
-                    let mb_done = progress.downloaded as f64 / (1024.0 * 1024.0);
-                    let mb_tot = progress.total as f64 / (1024.0 * 1024.0);
-                    let text = if progress.total > 1024 {
-                        format!("{} ({:.1} / {:.1} MB)", progress.label, mb_done, mb_tot)
-                    } else {
-                        progress.label.clone()
-                    };
-                    ui.add(
-                        egui::ProgressBar::new(progress.fraction())
-                            .text(text)
-                            .animate(true),
+                } else {
+                    ui.add_enabled(
+                        false,
+                        egui::Button::new(RichText::new("NO BUILD PUBLISHED").size(14.0).strong())
+                            .corner_radius(CornerRadius::same(8))
+                            .min_size(Vec2::new(200.0, 46.0)),
                     );
+                    if let Some(err) = &remote.error {
+                        ui.label(RichText::new(err).color(Color32::from_rgb(248, 113, 113)));
+                    } else {
+                        ui.label(
+                            RichText::new(format!(
+                                "No GitHub release published for '{}' yet.",
+                                remote.selected_branch
+                            ))
+                            .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                    }
                 }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if installed.is_some() {
+                        if ui.button("Uninstall").clicked() {
+                            match uninstall_game(&self.config, &game.id) {
+                                Ok(()) => {
+                                    self.installed_states.remove(&game.id);
+                                    self.verify_reports.remove(&game.id);
+                                    self.status_banner =
+                                        Some((format!("Uninstalled {}.", game.name), false));
+                                }
+                                Err(e) => self.status_banner = Some((e, true)),
+                            }
+                        }
+                        if ui.button("Verify Files").clicked() {
+                            self.start_verify(game.id.clone(), ctx.clone());
+                        }
+                        if ui.button("Open Folder").clicked() {
+                            let dir = game_install_dir(&self.config, &game.id);
+                            let _ = open::that(dir);
+                        }
+                    }
+                    if ui.button("Releases").clicked() {
+                        let _ = open::that(format!("https://github.com/{}/releases", game.repo));
+                    }
+                    if ui.button("GitHub").clicked() {
+                        let _ = open::that(format!("https://github.com/{}", game.repo));
+                    }
+                });
             });
+
+            if let Some((_target, progress)) = &self.active_progress {
+                ui.add_space(12.0);
+                let mb_done = progress.downloaded as f64 / (1024.0 * 1024.0);
+                let mb_tot = progress.total as f64 / (1024.0 * 1024.0);
+                let text = if progress.total > 1024 {
+                    format!("{} ({:.1} / {:.1} MB)", progress.label, mb_done, mb_tot)
+                } else {
+                    progress.label.clone()
+                };
+                ui.add(
+                    egui::ProgressBar::new(progress.fraction())
+                        .text(text)
+                        .animate(true),
+                );
+            }
+        });
+
+        // Draw crisp colored accent bar across top edge of the hero card.
+        let r = hero_resp.response.rect;
+        ui.painter().rect_filled(
+            Rect::from_min_max(Pos2::new(r.left() + 14.0, r.top()), Pos2::new(r.right() - 14.0, r.top() + 3.0)),
+            CornerRadius::same(2),
+            accent,
+        );
 
         ui.add_space(16.0);
 
-        // Release notes panel.
+        // Launch arguments quick row
+        let mut launch_args_buf = self
+            .config
+            .launch_args
+            .get(&game.id)
+            .cloned()
+            .unwrap_or_default();
+        let mut save_args = false;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Launch Arguments:")
+                    .size(12.0)
+                    .color(Color32::from_rgb(148, 163, 184)),
+            );
+            let resp = ui.add_sized(
+                [320.0, 24.0],
+                egui::TextEdit::singleline(&mut launch_args_buf)
+                    .hint_text("Optional flags, e.g. --fullscreen"),
+            );
+            if resp.lost_focus() {
+                save_args = true;
+            }
+        });
+        if save_args {
+            self.config
+                .launch_args
+                .insert(game.id.clone(), launch_args_buf);
+            let _ = save_config(&self.config);
+        }
+
+        ui.add_space(12.0);
+
+        // Formatted Release Notes panel.
         egui::Frame::new()
-            .fill(Color32::from_rgb(20, 25, 35))
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(38, 47, 63)))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::same(16))
+            .fill(Color32::from_rgb(16, 21, 30))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(34, 44, 62)))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(18))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
                     RichText::new("RELEASE NOTES")
-                        .size(12.0)
+                        .size(11.0)
                         .strong()
                         .color(Color32::from_rgb(148, 163, 184)),
                 );
@@ -934,7 +1078,7 @@ impl SubStudioApp {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     if let Some(rel) = &remote.latest_release {
                         let title = rel.name.as_deref().unwrap_or(&rel.tag_name);
-                        ui.label(RichText::new(title).size(16.0).strong().color(Color32::WHITE));
+                        ui.label(RichText::new(title).size(18.0).strong().color(Color32::WHITE));
                         if let Some(date) = &rel.published_at {
                             ui.label(
                                 RichText::new(format!("Published: {date}"))
@@ -942,17 +1086,19 @@ impl SubStudioApp {
                                     .color(Color32::from_rgb(148, 163, 184)),
                             );
                         }
-                        ui.add_space(8.0);
+                        ui.add_space(10.0);
                         let body = rel
                             .body
                             .as_deref()
                             .filter(|b| !b.trim().is_empty())
                             .unwrap_or("No release notes provided for this build.");
-                        ui.label(RichText::new(body).color(Color32::from_rgb(203, 213, 225)));
+                        render_markdown_notes(ui, body, accent);
                     } else {
                         ui.label(
-                            RichText::new("Publish a GitHub Release (or branch prerelease) to view patch notes here.")
-                                .color(Color32::from_rgb(148, 163, 184)),
+                            RichText::new(
+                                "Publish a GitHub Release (e.g. git tag v0.1.0 && git push origin v0.1.0) or push a beta branch to view release notes here.",
+                            )
+                            .color(Color32::from_rgb(148, 163, 184)),
                         );
                     }
                 });
@@ -962,39 +1108,48 @@ impl SubStudioApp {
     fn render_settings_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.label(
             RichText::new("Launcher Settings")
-                .size(24.0)
+                .size(26.0)
                 .strong()
                 .color(Color32::WHITE),
         );
         ui.add_space(16.0);
 
         egui::Frame::new()
-            .fill(Color32::from_rgb(24, 31, 44))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::same(20))
+            .fill(Color32::from_rgb(20, 27, 39))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(38, 50, 68)))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(22))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
 
                 ui.label(RichText::new("Default Games Install Directory").strong());
                 ui.add_space(4.0);
-                ui.add_sized(
-                    [ui.available_width(), 28.0],
-                    egui::TextEdit::singleline(&mut self.config.install_root),
-                );
-                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [ui.available_width() - 120.0, 28.0],
+                        egui::TextEdit::singleline(&mut self.config.install_root),
+                    );
+                    if ui.button("Open Folder").clicked() {
+                        let _ = std::fs::create_dir_all(&self.config.install_root);
+                        let _ = open::that(&self.config.install_root);
+                    }
+                });
+                ui.add_space(16.0);
 
                 ui.label(RichText::new("Discord Rich Presence Client ID (Optional)").strong());
                 ui.label(
-                    RichText::new("Create an app at discord.com/developers/applications and paste its Application ID here.")
-                        .size(11.0)
-                        .color(Color32::from_rgb(148, 163, 184)),
+                    RichText::new(
+                        "Create an app at discord.com/developers/applications and paste its Application ID here.",
+                    )
+                    .size(11.0)
+                    .color(Color32::from_rgb(148, 163, 184)),
                 );
                 ui.add_space(4.0);
                 ui.add_sized(
                     [ui.available_width(), 28.0],
                     egui::TextEdit::singleline(&mut self.config.discord_client_id_override),
                 );
-                ui.add_space(14.0);
+                ui.add_space(16.0);
 
                 ui.label(RichText::new("Discord Community Invite URL (Optional)").strong());
                 ui.add_space(4.0);
@@ -1002,7 +1157,7 @@ impl SubStudioApp {
                     [ui.available_width(), 28.0],
                     egui::TextEdit::singleline(&mut self.config.discord_invite_override),
                 );
-                ui.add_space(18.0);
+                ui.add_space(20.0);
 
                 ui.horizontal(|ui| {
                     if ui
@@ -1012,6 +1167,7 @@ impl SubStudioApp {
                                     .strong()
                                     .color(Color32::from_rgb(15, 23, 42)),
                             )
+                            .corner_radius(CornerRadius::same(8))
                             .fill(Color32::from_rgb(56, 189, 248)),
                         )
                         .clicked()
@@ -1036,13 +1192,68 @@ impl SubStudioApp {
     }
 }
 
+fn render_pill(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
+    egui::Frame::new()
+        .fill(bg)
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(9, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(10.5).strong().color(fg));
+        });
+}
+
+fn render_markdown_notes(ui: &mut egui::Ui, body: &str, accent: Color32) {
+    for raw_line in body.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            ui.add_space(4.0);
+        } else if let Some(h) = line.strip_prefix("### ") {
+            ui.label(RichText::new(h).size(14.0).strong().color(accent));
+        } else if let Some(h) = line.strip_prefix("## ") {
+            ui.add_space(4.0);
+            ui.label(RichText::new(h).size(15.5).strong().color(Color32::WHITE));
+        } else if let Some(h) = line.strip_prefix("# ") {
+            ui.add_space(4.0);
+            ui.label(RichText::new(h).size(17.0).strong().color(Color32::WHITE));
+        } else if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(8.0);
+                ui.label(RichText::new("*").color(accent));
+                ui.label(
+                    RichText::new(item.replace("**", ""))
+                        .color(Color32::from_rgb(203, 213, 225)),
+                );
+            });
+        } else {
+            ui.label(
+                RichText::new(line.replace("**", ""))
+                    .color(Color32::from_rgb(203, 213, 225)),
+            );
+        }
+    }
+}
+
+fn parse_hex_color(hex_str: &str) -> Color32 {
+    let clean = hex_str.trim().trim_start_matches('#');
+    if clean.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&clean[0..2], 16),
+            u8::from_str_radix(&clean[2..4], 16),
+            u8::from_str_radix(&clean[4..6], 16),
+        ) {
+            return Color32::from_rgb(r, g, b);
+        }
+    }
+    Color32::from_rgb(56, 189, 248)
+}
+
 fn apply_dark_theme(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
-    visuals.window_fill = Color32::from_rgb(14, 17, 23);
-    visuals.panel_fill = Color32::from_rgb(14, 17, 23);
-    visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(24, 31, 44);
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 41, 59);
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(51, 65, 85);
+    visuals.window_fill = Color32::from_rgb(11, 15, 22);
+    visuals.panel_fill = Color32::from_rgb(11, 15, 22);
+    visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(20, 27, 39);
+    visuals.widgets.inactive.bg_fill = Color32::from_rgb(28, 38, 56);
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(45, 60, 84);
     visuals.widgets.active.bg_fill = Color32::from_rgb(56, 189, 248);
     visuals.selection.bg_fill = Color32::from_rgb(56, 189, 248);
     ctx.set_visuals(visuals);

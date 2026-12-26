@@ -42,6 +42,8 @@ pub struct LauncherConfig {
     #[serde(default)]
     pub selected_branches: HashMap<String, String>,
     #[serde(default)]
+    pub launch_args: HashMap<String, String>,
+    #[serde(default)]
     pub discord_client_id_override: String,
     #[serde(default)]
     pub discord_invite_override: String,
