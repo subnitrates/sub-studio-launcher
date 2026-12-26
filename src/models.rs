@@ -25,6 +25,10 @@ pub struct GameEntry {
     #[serde(default = "default_accent")]
     pub accent_hex: String,
     #[serde(default)]
+    pub discord_client_id: String,
+    #[serde(default)]
+    pub discord_state_relpath: String,
+    #[serde(default)]
     pub tags: Vec<String>,
 }
 

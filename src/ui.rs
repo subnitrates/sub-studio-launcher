@@ -1,7 +1,7 @@
 use crate::config::{
     default_install_root, game_install_dir, load_config, load_installed_state, save_config,
 };
-use crate::discord::DiscordPresence;
+use crate::discord::{DiscordPresence, LiveGamePresence};
 use crate::github::{fetch_branches, fetch_catalog, fetch_release_for_branch};
 use crate::models::{
     GameCatalog, GameEntry, GameRemoteState, GitHubRelease, InstalledGameState, LauncherConfig,
@@ -58,6 +58,9 @@ enum ActiveView {
 
 struct RunningGame {
     game_id: String,
+    state_file_path: Option<std::path::PathBuf>,
+    last_presence: Option<LiveGamePresence>,
+    last_poll: Instant,
     child: Child,
 }
 
@@ -310,9 +313,27 @@ impl SubStudioApp {
 
         match Command::new(&exe_path).current_dir(&dir).spawn() {
             Ok(child) => {
+                // Switch Discord RPC to the launched game's Application ID (e.g. Project 1v1)
+                let game_discord_id = if !game.discord_client_id.trim().is_empty() {
+                    game.discord_client_id.trim().to_string()
+                } else {
+                    self.effective_discord_client_id()
+                };
+                self.discord.reconfigure(&game_discord_id);
                 self.discord.set_playing(&game.name, branch);
+
+                let state_file_path = if !game.discord_state_relpath.trim().is_empty() {
+                    std::env::var_os("APPDATA")
+                        .map(|appdata| std::path::PathBuf::from(appdata).join(&game.discord_state_relpath))
+                } else {
+                    None
+                };
+
                 self.running_game = Some(RunningGame {
                     game_id: game.id.clone(),
+                    state_file_path,
+                    last_presence: None,
+                    last_poll: Instant::now(),
                     child,
                 });
                 self.toast = None;
@@ -427,12 +448,30 @@ impl SubStudioApp {
         if let Some(mut running) = self.running_game.take() {
             match running.child.try_wait() {
                 Ok(Some(_)) => {
+                    let launcher_id = self.effective_discord_client_id();
+                    self.discord.reconfigure(&launcher_id);
                     self.discord.set_browsing();
                 }
                 Ok(None) => {
+                    if running.last_poll.elapsed() >= Duration::from_secs(1) {
+                        running.last_poll = Instant::now();
+                        if let Some(path) = &running.state_file_path {
+                            if let Ok(raw) = std::fs::read_to_string(path) {
+                                if let Ok(live) = serde_json::from_str::<LiveGamePresence>(&raw) {
+                                    if running.last_presence.as_ref() != Some(&live) {
+                                        self.discord.set_live_state(&live);
+                                        running.last_presence = Some(live);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ctx.request_repaint_after(Duration::from_millis(500));
                     self.running_game = Some(running);
                 }
                 Err(_) => {
+                    let launcher_id = self.effective_discord_client_id();
+                    self.discord.reconfigure(&launcher_id);
                     self.discord.set_browsing();
                 }
             }

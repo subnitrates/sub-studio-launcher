@@ -13,6 +13,8 @@
       "executable": "project-1v1.exe",
       "asset_pattern": "project-1v1-win64.zip",
       "accent_hex": "#38BDF8",
+      "discord_client_id": "1586498077546782825",
+      "discord_state_relpath": "Godot/app_userdata/Project 1v1/discord_state.json",
       "tags": ["FPS", "1v1", "Competitive"]
     }
   ]
