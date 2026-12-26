@@ -1,5 +1,5 @@
 use crate::config::{
-    game_install_dir, load_config, load_installed_state, save_config,
+    default_install_root, game_install_dir, load_config, load_installed_state, save_config,
 };
 use crate::discord::DiscordPresence;
 use crate::github::{fetch_branches, fetch_catalog, fetch_release_for_branch};
@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::process::{Child, Command};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::{Duration, Instant};
 
 const PROJECT_1V1_HERO_PNG: &[u8] = include_bytes!("../assets/project-1v1-hero.png");
 
@@ -40,6 +41,7 @@ enum WorkerEvent {
     },
     GameInstallFinished {
         game_id: String,
+        game_name: String,
         result: Result<InstalledGameState, String>,
     },
     LauncherUpdateFailed(String),
@@ -59,15 +61,22 @@ struct RunningGame {
     child: Child,
 }
 
+struct ToastMessage {
+    text: String,
+    is_error: bool,
+    created_at: Instant,
+}
+
 pub struct SubStudioApp {
     config: LauncherConfig,
+    saved_install_root: String,
     catalog: Option<GameCatalog>,
     selected_game_id: Option<String>,
     remote_states: HashMap<String, GameRemoteState>,
     installed_states: HashMap<String, InstalledGameState>,
     launcher_update: Option<GitHubRelease>,
     active_progress: Option<(String, ProgressUpdate)>,
-    status_banner: Option<(String, bool)>,
+    toast: Option<ToastMessage>,
     verify_reports: HashMap<String, VerifyReport>,
     active_view: ActiveView,
     running_game: Option<RunningGame>,
@@ -81,19 +90,21 @@ impl SubStudioApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         apply_dark_theme(&cc.egui_ctx);
         let config = load_config();
+        let saved_install_root = config.install_root.clone();
         let (tx, rx) = mpsc::channel();
         let discord = DiscordPresence::new(&config.discord_client_id_override);
         let hero_texture = load_hero_texture(&cc.egui_ctx);
 
         let mut app = Self {
             config,
+            saved_install_root,
             catalog: None,
             selected_game_id: None,
             remote_states: HashMap::new(),
             installed_states: HashMap::new(),
             launcher_update: None,
             active_progress: None,
-            status_banner: None,
+            toast: None,
             verify_reports: HashMap::new(),
             active_view: ActiveView::Library,
             running_game: None,
@@ -105,6 +116,14 @@ impl SubStudioApp {
 
         app.refresh_all(cc.egui_ctx.clone());
         app
+    }
+
+    fn show_toast(&mut self, text: impl Into<String>, is_error: bool) {
+        self.toast = Some(ToastMessage {
+            text: text.into(),
+            is_error,
+            created_at: Instant::now(),
+        });
     }
 
     fn effective_discord_client_id(&self) -> String {
@@ -202,7 +221,8 @@ impl SubStudioApp {
         let cfg = self.config.clone();
         let tx = self.tx.clone();
         let game_id = game.id.clone();
-        self.status_banner = None;
+        let game_name = game.name.clone();
+        self.toast = None;
         self.active_progress = Some((
             game_id.clone(),
             ProgressUpdate {
@@ -223,7 +243,11 @@ impl SubStudioApp {
                 });
                 progress_ctx.request_repaint();
             });
-            let _ = tx.send(WorkerEvent::GameInstallFinished { game_id, result });
+            let _ = tx.send(WorkerEvent::GameInstallFinished {
+                game_id,
+                game_name,
+                result,
+            });
             ctx.request_repaint();
         });
     }
@@ -274,13 +298,13 @@ impl SubStudioApp {
         let dir = game_install_dir(&self.config, &game.id);
         let exe_path = dir.join(&game.executable);
         if !exe_path.exists() {
-            self.status_banner = Some((
+            self.show_toast(
                 format!(
                     "Executable missing at {}. Click Verify or Update.",
                     exe_path.display()
                 ),
                 true,
-            ));
+            );
             return;
         }
 
@@ -291,20 +315,32 @@ impl SubStudioApp {
                     game_id: game.id.clone(),
                     child,
                 });
-                self.status_banner = None;
+                self.toast = None;
             }
             Err(e) => {
-                self.status_banner = Some((format!("Failed to launch {}: {e}", game.name), true));
+                self.show_toast(format!("Failed to launch {}: {e}", game.name), true);
             }
         }
     }
 
     fn poll_events(&mut self, ctx: &egui::Context) {
+        // Auto-dismiss non-error toasts after 4 seconds
+        if let Some(t) = &self.toast {
+            if !t.is_error {
+                let elapsed = t.created_at.elapsed();
+                if elapsed >= Duration::from_secs(4) {
+                    self.toast = None;
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(250));
+                }
+            }
+        }
+
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 WorkerEvent::CatalogLoaded { catalog, warning } => {
                     if let Some(w) = warning {
-                        self.status_banner = Some((w, false));
+                        self.show_toast(w, false);
                     }
                     let games = catalog.games.clone();
                     if self.selected_game_id.is_none() {
@@ -342,44 +378,48 @@ impl SubStudioApp {
                 WorkerEvent::Progress { target, progress } => {
                     self.active_progress = Some((target, progress));
                 }
-                WorkerEvent::GameInstallFinished { game_id, result } => {
+                WorkerEvent::GameInstallFinished {
+                    game_id,
+                    game_name,
+                    result,
+                } => {
                     self.active_progress = None;
                     match result {
                         Ok(inst) => {
-                            self.status_banner = Some((
-                                format!("{} is up to date ({}).", inst.game_id, inst.version_tag),
+                            self.show_toast(
+                                format!("{game_name} is up to date ({}).", inst.version_tag),
                                 false,
-                            ));
+                            );
                             self.installed_states.insert(game_id.clone(), inst);
                             self.verify_reports.remove(&game_id);
                         }
-                        Err(e) => self.status_banner = Some((e, true)),
+                        Err(e) => self.show_toast(e, true),
                     }
                 }
                 WorkerEvent::LauncherUpdateFailed(e) => {
                     self.active_progress = None;
-                    self.status_banner = Some((format!("Launcher update failed: {e}"), true));
+                    self.show_toast(format!("Launcher update failed: {e}"), true);
                 }
                 WorkerEvent::VerifyFinished { game_id, result } => match result {
                     Ok(report) => {
                         if report.is_healthy() {
-                            self.status_banner = Some((
+                            self.show_toast(
                                 format!("Verified {} files: OK.", report.ok_count),
                                 false,
-                            ));
+                            );
                         } else {
-                            self.status_banner = Some((
+                            self.show_toast(
                                 format!(
                                     "{} missing, {} corrupted files. Click Repair.",
                                     report.missing.len(),
                                     report.corrupted.len()
                                 ),
                                 true,
-                            ));
+                            );
                         }
                         self.verify_reports.insert(game_id, report);
                     }
-                    Err(e) => self.status_banner = Some((e, true)),
+                    Err(e) => self.show_toast(e, true),
                 },
             }
         }
@@ -444,7 +484,7 @@ impl eframe::App for SubStudioApp {
                 });
         }
 
-        // Clean sidebar with Submarine logo
+        // Clean sidebar with Submarine logo + active state highlighting
         egui::SidePanel::left("sidebar")
             .exact_width(232.0)
             .frame(
@@ -476,9 +516,14 @@ impl eframe::App for SubStudioApp {
 
                         let resp = egui::Frame::new()
                             .fill(if is_selected {
-                                Color32::from_rgb(26, 34, 48)
+                                Color32::from_rgb(26, 36, 52)
                             } else {
                                 Color32::TRANSPARENT
+                            })
+                            .stroke(if is_selected {
+                                Stroke::new(1.0_f32, Color32::from_rgb(56, 189, 248))
+                            } else {
+                                Stroke::NONE
                             })
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(Margin::symmetric(10, 8))
@@ -536,8 +581,28 @@ impl eframe::App for SubStudioApp {
                         ui.add_space(6.0);
                     }
 
+                    // Active state highlight for Settings in sidebar
+                    let settings_active = matches!(self.active_view, ActiveView::Settings);
+                    let settings_btn = egui::Button::new(
+                        RichText::new("Settings").color(if settings_active {
+                            Color32::WHITE
+                        } else {
+                            Color32::from_rgb(203, 213, 225)
+                        }),
+                    )
+                    .fill(if settings_active {
+                        Color32::from_rgb(26, 36, 52)
+                    } else {
+                        Color32::from_rgb(22, 28, 38)
+                    })
+                    .stroke(if settings_active {
+                        Stroke::new(1.0_f32, Color32::from_rgb(56, 189, 248))
+                    } else {
+                        Stroke::NONE
+                    });
+
                     if ui
-                        .add_sized([ui.available_width(), 34.0], egui::Button::new("Settings"))
+                        .add_sized([ui.available_width(), 34.0], settings_btn)
                         .clicked()
                     {
                         self.active_view = ActiveView::Settings;
@@ -545,7 +610,10 @@ impl eframe::App for SubStudioApp {
                     ui.add_space(6.0);
 
                     if ui
-                        .add_sized([ui.available_width(), 34.0], egui::Button::new("Refresh"))
+                        .add_sized(
+                            [ui.available_width(), 34.0],
+                            egui::Button::new("Refresh").fill(Color32::from_rgb(22, 28, 38)),
+                        )
                         .clicked()
                     {
                         self.refresh_all(ctx.clone());
@@ -561,35 +629,42 @@ impl eframe::App for SubStudioApp {
                     .inner_margin(Margin::same(24)),
             )
             .show(ctx, |ui| {
-                if let Some((msg, is_err)) = self.status_banner.clone() {
-                    let bg = if is_err {
-                        Color32::from_rgb(90, 24, 28)
-                    } else {
-                        Color32::from_rgb(20, 62, 40)
-                    };
-                    egui::Frame::new()
-                        .fill(bg)
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&msg).color(Color32::WHITE));
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.small_button("x").clicked() {
-                                            self.status_banner = None;
-                                        }
-                                    },
-                                );
-                            });
-                        });
-                    ui.add_space(12.0);
-                }
-
                 match self.active_view {
-                    ActiveView::Library => self.render_library(ui, ctx),
+                    ActiveView::Library => {
+                        // Show auto-dismissing toast ONLY on the Library screen
+                        if let Some(toast) = &self.toast {
+                            let bg = if toast.is_error {
+                                Color32::from_rgb(90, 24, 28)
+                            } else {
+                                Color32::from_rgb(18, 58, 38)
+                            };
+                            let text = toast.text.clone();
+                            let mut dismiss = false;
+                            egui::Frame::new()
+                                .fill(bg)
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(Margin::symmetric(12, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(&text).color(Color32::WHITE));
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui.small_button("x").clicked() {
+                                                    dismiss = true;
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                            if dismiss {
+                                self.toast = None;
+                            }
+                            ui.add_space(12.0);
+                        }
+                        self.render_library(ui, ctx);
+                    }
                     ActiveView::Settings => self.render_settings(ui, ctx),
                 }
             });
@@ -646,9 +721,9 @@ impl SubStudioApp {
             .unwrap_or_default();
         let installed = self.installed_states.get(&game.id).cloned();
 
-        // Hero Banner Art Card (fills the top of the game page cleanly)
+        // Hero Banner Art Card with smooth multi-step dark bottom gradient & clean vertical spacing
         let banner_width = ui.available_width();
-        let banner_height = 205.0;
+        let banner_height = 215.0;
         let (banner_rect, _) =
             ui.allocate_exact_size(Vec2::new(banner_width, banner_height), egui::Sense::hover());
 
@@ -667,16 +742,24 @@ impl SubStudioApp {
             );
         }
 
-        // Dark readable scrim along bottom of hero art
-        let scrim_rect = Rect::from_min_max(
-            Pos2::new(banner_rect.left(), banner_rect.bottom() - 108.0),
-            banner_rect.max,
-        );
-        ui.painter().rect_filled(
-            scrim_rect,
-            CornerRadius::ZERO,
-            Color32::from_rgba_unmultiplied(10, 14, 22, 205),
-        );
+        // Multi-step smooth dark gradient at bottom of hero banner for crisp text contrast
+        let grad_steps = 12;
+        let grad_height = 135.0;
+        let step_h = grad_height / grad_steps as f32;
+        for i in 0..grad_steps {
+            let t = (i + 1) as f32 / grad_steps as f32;
+            let alpha = (t * t * 225.0) as u8;
+            let y0 = banner_rect.bottom() - grad_height + i as f32 * step_h;
+            let strip = Rect::from_min_max(
+                Pos2::new(banner_rect.left(), y0),
+                Pos2::new(banner_rect.right(), y0 + step_h + 1.0),
+            );
+            ui.painter().rect_filled(
+                strip,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(10, 14, 22, alpha),
+            );
+        }
         ui.painter().rect_stroke(
             banner_rect,
             CornerRadius::same(12),
@@ -684,20 +767,17 @@ impl SubStudioApp {
             egui::StrokeKind::Inside,
         );
 
-        // Overlay Game Title + Tagline + Version on the hero banner
-        let text_rect = banner_rect.shrink2(Vec2::new(22.0, 16.0));
+        // Top-down text layout pinned cleanly to bottom of banner (zero overlap!)
+        let text_rect = Rect::from_min_max(
+            Pos2::new(banner_rect.left() + 24.0, banner_rect.bottom() - 88.0),
+            Pos2::new(banner_rect.right() - 24.0, banner_rect.bottom() - 14.0),
+        );
         let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect));
-        child_ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-            ui.label(
-                RichText::new(&game.tagline)
-                    .size(13.5)
-                    .color(Color32::from_rgb(210, 220, 232)),
-            );
-            ui.add_space(4.0);
+        child_ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(&game.name)
-                        .size(32.0)
+                        .size(30.0)
                         .strong()
                         .color(Color32::WHITE),
                 );
@@ -709,7 +789,7 @@ impl SubStudioApp {
                         rel.tag_name.clone()
                     };
                     egui::Frame::new()
-                        .fill(Color32::from_rgba_unmultiplied(15, 23, 42, 210))
+                        .fill(Color32::from_rgba_unmultiplied(15, 23, 42, 220))
                         .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 189, 248)))
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::symmetric(8, 3))
@@ -723,11 +803,17 @@ impl SubStudioApp {
                         });
                 }
             });
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(&game.tagline)
+                    .size(13.5)
+                    .color(Color32::from_rgb(210, 220, 232)),
+            );
         });
 
         ui.add_space(16.0);
 
-        // Clean Primary Action Bar: Big Play/Install/Update button + compact "..." dropdown
+        // Primary Action Bar: Play/Install/Update + matching 46x46 square "..." button
         let is_busy = self.active_progress.is_some();
         let is_running = self
             .running_game
@@ -746,13 +832,14 @@ impl SubStudioApp {
             .map(|r| !r.is_healthy())
             .unwrap_or(false);
 
+        let btn_h = 46.0;
         ui.horizontal(|ui| {
             if is_running {
                 ui.add_enabled(
                     false,
                     egui::Button::new(RichText::new("Running...").size(16.0).strong())
                         .corner_radius(CornerRadius::same(8))
-                        .min_size(Vec2::new(185.0, 46.0)),
+                        .min_size(Vec2::new(185.0, btn_h)),
                 );
             } else if remote.is_loading {
                 ui.spinner();
@@ -770,7 +857,7 @@ impl SubStudioApp {
                             )
                             .corner_radius(CornerRadius::same(8))
                             .fill(Color32::from_rgb(56, 189, 248))
-                            .min_size(Vec2::new(185.0, 46.0)),
+                            .min_size(Vec2::new(185.0, btn_h)),
                         )
                         .clicked()
                     {
@@ -794,7 +881,7 @@ impl SubStudioApp {
                             )
                             .corner_radius(CornerRadius::same(8))
                             .fill(Color32::from_rgb(245, 158, 11))
-                            .min_size(Vec2::new(185.0, 46.0)),
+                            .min_size(Vec2::new(185.0, btn_h)),
                         )
                         .clicked()
                     {
@@ -816,7 +903,7 @@ impl SubStudioApp {
                         )
                         .corner_radius(CornerRadius::same(8))
                         .fill(Color32::from_rgb(34, 197, 94))
-                        .min_size(Vec2::new(185.0, 46.0)),
+                        .min_size(Vec2::new(185.0, btn_h)),
                     )
                     .clicked()
                 {
@@ -827,17 +914,35 @@ impl SubStudioApp {
                     false,
                     egui::Button::new("No Build Available")
                         .corner_radius(CornerRadius::same(8))
-                        .min_size(Vec2::new(185.0, 46.0)),
+                        .min_size(Vec2::new(185.0, btn_h)),
                 );
             }
 
             ui.add_space(6.0);
 
-            // Compact "..." options menu (tucks Branch selector, Open Folder, Verify, Uninstall out of sight!)
-            ui.menu_button(RichText::new(" ... ").size(16.0).strong(), |ui| {
-                ui.set_min_width(200.0);
-
-                ui.menu_button("Beta / Branch", |ui| {
+            // Square 46x46 "..." options button matching Play button height
+            let popup_id = ui.make_persistent_id(format!("game_opts_{}", game.id));
+            let more_resp = ui.add(
+                egui::Button::new(RichText::new("...").size(18.0).strong())
+                    .corner_radius(CornerRadius::same(8))
+                    .min_size(Vec2::new(btn_h, btn_h)),
+            );
+            if more_resp.clicked() {
+                ui.memory_mut(|mem| mem.toggle_popup(popup_id));
+            }
+            egui::popup_below_widget(
+                ui,
+                popup_id,
+                &more_resp,
+                egui::PopupCloseBehavior::CloseOnClickOutside,
+                |ui| {
+                    ui.set_min_width(210.0);
+                    ui.label(
+                        RichText::new("Beta / Branch")
+                            .size(11.0)
+                            .strong()
+                            .color(Color32::from_rgb(148, 163, 184)),
+                    );
                     for b in &remote.branches {
                         let is_cur = *b == remote.selected_branch;
                         let label = if *b == game.default_branch {
@@ -847,40 +952,41 @@ impl SubStudioApp {
                         };
                         if ui.selectable_label(is_cur, label).clicked() {
                             self.refresh_game_metadata(&game, Some(b.clone()), ctx.clone());
-                            ui.close_menu();
+                            ui.memory_mut(|mem| mem.close_popup());
                         }
                     }
-                });
 
-                if installed.is_some() {
-                    if ui.button("Open Install Folder").clicked() {
-                        let _ = open::that(game_install_dir(&self.config, &game.id));
-                        ui.close_menu();
-                    }
-                    if ui.button("Verify Files").clicked() {
-                        self.start_verify(game.id.clone(), ctx.clone());
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui
-                        .button(
-                            RichText::new("Uninstall").color(Color32::from_rgb(248, 113, 113)),
-                        )
-                        .clicked()
-                    {
-                        match uninstall_game(&self.config, &game.id) {
-                            Ok(()) => {
-                                self.installed_states.remove(&game.id);
-                                self.verify_reports.remove(&game.id);
-                                self.status_banner =
-                                    Some((format!("Uninstalled {}.", game.name), false));
-                            }
-                            Err(e) => self.status_banner = Some((e, true)),
+                    if installed.is_some() {
+                        ui.separator();
+                        if ui.button("Open Install Folder").clicked() {
+                            let _ = open::that(game_install_dir(&self.config, &game.id));
+                            ui.memory_mut(|mem| mem.close_popup());
                         }
-                        ui.close_menu();
+                        if ui.button("Verify Files").clicked() {
+                            self.start_verify(game.id.clone(), ctx.clone());
+                            ui.memory_mut(|mem| mem.close_popup());
+                        }
+                        ui.separator();
+                        if ui
+                            .button(
+                                RichText::new("Uninstall")
+                                    .color(Color32::from_rgb(248, 113, 113)),
+                            )
+                            .clicked()
+                        {
+                            match uninstall_game(&self.config, &game.id) {
+                                Ok(()) => {
+                                    self.installed_states.remove(&game.id);
+                                    self.verify_reports.remove(&game.id);
+                                    self.show_toast(format!("Uninstalled {}.", game.name), false);
+                                }
+                                Err(e) => self.show_toast(e, true),
+                            }
+                            ui.memory_mut(|mem| mem.close_popup());
+                        }
                     }
-                }
-            });
+                },
+            );
         });
 
         if let Some((_target, progress)) = &self.active_progress {
@@ -901,7 +1007,7 @@ impl SubStudioApp {
 
         ui.add_space(18.0);
 
-        // Patch Notes with parsed Markdown & clickable URLs (fills remaining vertical space cleanly)
+        // Clean Patch Notes panel
         egui::Frame::new()
             .fill(Color32::from_rgb(16, 20, 28))
             .stroke(Stroke::new(1.0_f32, Color32::from_rgb(30, 38, 50)))
@@ -944,6 +1050,8 @@ impl SubStudioApp {
         );
         ui.add_space(16.0);
 
+        let dirty = self.config.install_root.trim() != self.saved_install_root.trim();
+
         egui::Frame::new()
             .fill(Color32::from_rgb(18, 23, 32))
             .stroke(Stroke::new(1.0_f32, Color32::from_rgb(32, 42, 56)))
@@ -969,6 +1077,10 @@ impl SubStudioApp {
                     {
                         if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                             self.config.install_root = folder.to_string_lossy().to_string();
+                            if save_config(&self.config).is_ok() {
+                                self.saved_install_root = self.config.install_root.clone();
+                                self.refresh_all(ctx.clone());
+                            }
                         }
                     }
                     if ui
@@ -988,37 +1100,53 @@ impl SubStudioApp {
 
                 ui.horizontal(|ui| {
                     if ui
-                        .add(
+                        .add_enabled(
+                            dirty,
                             egui::Button::new(
                                 RichText::new("Save Changes")
                                     .size(14.5)
                                     .strong()
-                                    .color(Color32::from_rgb(15, 23, 42)),
+                                    .color(if dirty {
+                                        Color32::from_rgb(15, 23, 42)
+                                    } else {
+                                        Color32::from_rgb(100, 116, 139)
+                                    }),
                             )
                             .corner_radius(CornerRadius::same(8))
-                            .fill(Color32::from_rgb(56, 189, 248))
+                            .fill(if dirty {
+                                Color32::from_rgb(56, 189, 248)
+                            } else {
+                                Color32::from_rgb(30, 38, 52)
+                            })
                             .min_size(Vec2::new(148.0, 40.0)),
                         )
                         .clicked()
                     {
                         match save_config(&self.config) {
                             Ok(()) => {
-                                self.status_banner = Some(("Settings saved.".to_string(), false));
+                                self.saved_install_root = self.config.install_root.clone();
                                 self.refresh_all(ctx.clone());
                             }
-                            Err(e) => self.status_banner = Some((e, true)),
+                            Err(e) => self.show_toast(e, true),
                         }
                     }
                     ui.add_space(8.0);
+                    let default_path = default_install_root().to_string_lossy().to_string();
+                    let is_default = self.config.install_root.trim() == default_path.trim();
                     if ui
-                        .add(
-                            egui::Button::new(RichText::new("Back").size(14.5))
+                        .add_enabled(
+                            !is_default,
+                            egui::Button::new(RichText::new("Reset to Default").size(14.5))
                                 .corner_radius(CornerRadius::same(8))
-                                .min_size(Vec2::new(110.0, 40.0)),
+                                .min_size(Vec2::new(148.0, 40.0)),
                         )
                         .clicked()
                     {
-                        self.active_view = ActiveView::Library;
+                        self.config.install_root = default_path;
+                        if save_config(&self.config).is_ok() {
+                            self.saved_install_root = self.config.install_root.clone();
+                            self.refresh_all(ctx.clone());
+                        }
                     }
                 });
             });
@@ -1045,22 +1173,18 @@ fn draw_submarine_badge(ui: &mut egui::Ui, size: f32) {
     );
     let cx = rect.center().x;
     let cy = rect.center().y + 2.5;
-    // Periscope
     p.line_segment([Pos2::new(cx, cy - 8.5), Pos2::new(cx, cy - 4.0)], Stroke::new(2.0_f32, cyan));
     p.line_segment([Pos2::new(cx, cy - 8.5), Pos2::new(cx + 3.5, cy - 8.5)], Stroke::new(2.0_f32, cyan));
-    // Conning tower
     p.rect_filled(
         Rect::from_center_size(Pos2::new(cx, cy - 3.5), Vec2::new(7.0, 3.5)),
         CornerRadius::same(1),
         cyan,
     );
-    // Hull
     p.rect_filled(
         Rect::from_center_size(Pos2::new(cx, cy + 1.0), Vec2::new(17.0, 6.5)),
         CornerRadius::same(3),
         Color32::WHITE,
     );
-    // Porthole dots
     p.circle_filled(Pos2::new(cx - 3.5, cy + 1.0), 1.1, Color32::from_rgb(15, 23, 42));
     p.circle_filled(Pos2::new(cx, cy + 1.0), 1.1, Color32::from_rgb(15, 23, 42));
     p.circle_filled(Pos2::new(cx + 3.5, cy + 1.0), 1.1, Color32::from_rgb(15, 23, 42));
@@ -1082,12 +1206,13 @@ fn render_markdown_with_links(ui: &mut egui::Ui, body: &str) {
             ui.label(RichText::new(h).size(18.0).strong().color(Color32::WHITE));
         } else if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
             ui.horizontal_wrapped(|ui| {
-                ui.add_space(8.0);
-                ui.label(RichText::new("*").color(cyan));
+                ui.style_mut().spacing.item_spacing.x = 0.0;
+                ui.label(RichText::new("  *  ").color(cyan));
                 render_inline_markdown(ui, item);
             });
         } else {
             ui.horizontal_wrapped(|ui| {
+                ui.style_mut().spacing.item_spacing.x = 0.0;
                 render_inline_markdown(ui, line);
             });
         }
@@ -1095,7 +1220,6 @@ fn render_markdown_with_links(ui: &mut egui::Ui, body: &str) {
 }
 
 fn render_inline_markdown(ui: &mut egui::Ui, text: &str) {
-    // Split on **bold** spans first, then detect https:// URLs and [label](url) inside each chunk.
     let mut bold = false;
     for part in text.split("**") {
         if !part.is_empty() {
@@ -1123,8 +1247,13 @@ fn render_text_with_urls(ui: &mut egui::Ui, text: &str, bold: bool) {
                 .find(|c: char| c.is_whitespace() || c == ')' || c == ']')
                 .unwrap_or(after.len());
             let url = &after[..end];
+            let link_label = if url.contains("/compare/") {
+                "View full changelog on GitHub"
+            } else {
+                url
+            };
             ui.hyperlink_to(
-                RichText::new(url).color(Color32::from_rgb(56, 189, 248)),
+                RichText::new(link_label).color(Color32::from_rgb(56, 189, 248)),
                 url,
             );
             rest = &after[end..];
