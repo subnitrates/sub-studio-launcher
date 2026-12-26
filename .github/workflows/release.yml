@@ -42,13 +42,16 @@ jobs:
             dist/sha256sums.txt
 
       - name: Notify Discord Webhook (optional)
-        if: ${{ secrets.DISCORD_WEBHOOK_URL != '' }}
         shell: pwsh
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           TAG_NAME: ${{ github.ref_name }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:DISCORD_WEBHOOK_URL)) {
+            Write-Output "No DISCORD_WEBHOOK_URL secret set; skipping Discord notification."
+            exit 0
+          }
           $payload = @{
             embeds = @(
               @{
