@@ -25,19 +25,27 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Prepare release assets & SHA256 checksums
+      - name: Prepare binary & Windows Installer (Inno Setup)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "target/release/sub-studio-launcher.exe" "dist/sub-studio-launcher-win64.exe"
-          $hash = (Get-FileHash "dist/sub-studio-launcher-win64.exe" -Algorithm SHA256).Hash.ToLower()
-          "$hash  sub-studio-launcher-win64.exe" | Out-File -Encoding ascii "dist/sha256sums.txt"
+          $ver = "${{ github.ref_name }}".TrimStart("v")
+          if ([string]::IsNullOrWhiteSpace($ver) -or $ver -eq "main") { $ver = "0.2.0" }
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$ver" "installer/setup.iss"
+          $hashExe = (Get-FileHash "dist/sub-studio-launcher-win64.exe" -Algorithm SHA256).Hash.ToLower()
+          $hashSetup = (Get-FileHash "dist/SubStudioLauncher-Setup.exe" -Algorithm SHA256).Hash.ToLower()
+          @(
+            "$hashExe  sub-studio-launcher-win64.exe",
+            "$hashSetup  SubStudioLauncher-Setup.exe"
+          ) | Out-File -Encoding ascii "dist/sha256sums.txt"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
+            dist/SubStudioLauncher-Setup.exe
             dist/sub-studio-launcher-win64.exe
             dist/sha256sums.txt
 
