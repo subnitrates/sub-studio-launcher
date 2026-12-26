@@ -2,7 +2,7 @@
   "launcher_repo": "subnitrates/sub-studio-launcher",
   "launcher_asset_pattern": "sub-studio-launcher-win64.exe",
   "discord_invite_url": "",
-  "discord_client_id": "1586498077546782825",
+  "discord_client_id": "",
   "games": [
     {
       "id": "project-1v1",
