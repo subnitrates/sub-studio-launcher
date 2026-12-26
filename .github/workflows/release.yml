@@ -1,0 +1,62 @@
+name: Release Sub Studio Launcher
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Prepare release assets & SHA256 checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target/release/sub-studio-launcher.exe" "dist/sub-studio-launcher-win64.exe"
+          $hash = (Get-FileHash "dist/sub-studio-launcher-win64.exe" -Algorithm SHA256).Hash.ToLower()
+          "$hash  sub-studio-launcher-win64.exe" | Out-File -Encoding ascii "dist/sha256sums.txt"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/sub-studio-launcher-win64.exe
+            dist/sha256sums.txt
+
+      - name: Notify Discord Webhook (optional)
+        if: ${{ secrets.DISCORD_WEBHOOK_URL != '' }}
+        shell: pwsh
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TAG_NAME: ${{ github.ref_name }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          $payload = @{
+            embeds = @(
+              @{
+                title = "Sub Studio Launcher $env:TAG_NAME Released!"
+                description = "A new launcher update is live and ready for one-click auto-update."
+                url = "$env:REPO_URL/releases/tag/$env:TAG_NAME"
+                color = 3718648
+              }
+            )
+          } | ConvertTo-Json -Depth 5
+          Invoke-RestMethod -Uri $env:DISCORD_WEBHOOK_URL -Method Post -ContentType "application/json" -Body $payload

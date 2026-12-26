@@ -1,0 +1,19 @@
+{
+  "launcher_repo": "subnitrates/sub-studio-launcher",
+  "launcher_asset_pattern": "sub-studio-launcher-win64.exe",
+  "discord_invite_url": "",
+  "discord_client_id": "",
+  "games": [
+    {
+      "id": "project-1v1",
+      "name": "Project 1v1",
+      "tagline": "Competitive 1v1 FPS arena shooter: mirrored maps, shared round weapons, Halo shields meets tactical gunplay.",
+      "repo": "subnitrates/project-1v1",
+      "default_branch": "main",
+      "executable": "project-1v1.exe",
+      "asset_pattern": "project-1v1-win64.zip",
+      "accent_hex": "#38BDF8",
+      "tags": ["FPS", "1v1", "Competitive", "Godot 4"]
+    }
+  ]
+}
