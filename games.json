@@ -2,7 +2,7 @@
   "launcher_repo": "subnitrates/sub-studio-launcher",
   "launcher_asset_pattern": "sub-studio-launcher-win64.exe",
   "discord_invite_url": "",
-  "discord_client_id": "",
+  "discord_client_id": "1586498077546782825",
   "games": [
     {
       "id": "project-1v1",
@@ -13,7 +13,7 @@
       "executable": "project-1v1.exe",
       "asset_pattern": "project-1v1-win64.zip",
       "accent_hex": "#38BDF8",
-      "tags": ["FPS", "1v1", "Competitive", "Godot 4"]
+      "tags": ["FPS", "1v1", "Competitive"]
     }
   ]
 }

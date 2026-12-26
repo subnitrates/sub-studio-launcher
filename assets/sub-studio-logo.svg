@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded dark studio badge -->
+  <rect x="12" y="12" width="232" height="232" rx="48" fill="url(#bg)" stroke="#38BDF8" stroke-width="6"/>
+
+  <!-- Subtle sonar ring -->
+  <circle cx="128" cy="136" r="76" fill="none" stroke="#38BDF8" stroke-opacity="0.16" stroke-width="3"/>
+
+  <!-- Periscope -->
+  <path d="M126 66 L126 94 M126 66 L146 66" fill="none" stroke="#38BDF8" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Conning tower (sail) -->
+  <path d="M104 114 L112 90 L146 90 L154 114 Z" fill="url(#accent)"/>
+
+  <!-- Tail stabilizer & propeller -->
+  <path d="M46 122 L66 136 L46 154 Z" fill="#38BDF8"/>
+  <rect x="36" y="128" width="10" height="20" rx="4" fill="#E2E8F0"/>
+
+  <!-- Main submarine hull -->
+  <rect x="58" y="112" width="144" height="52" rx="26" fill="#F8FAFC"/>
+
+  <!-- Hull waterline accent -->
+  <path d="M72 146 L186 146" stroke="#38BDF8" stroke-width="5" stroke-linecap="round"/>
+
+  <!-- Three crisp portholes -->
+  <circle cx="102" cy="133" r="8" fill="#0F172A" stroke="#38BDF8" stroke-width="3"/>
+  <circle cx="132" cy="133" r="8" fill="#0F172A" stroke="#38BDF8" stroke-width="3"/>
+  <circle cx="162" cy="133" r="8" fill="#0F172A" stroke="#38BDF8" stroke-width="3"/>
+</svg>
