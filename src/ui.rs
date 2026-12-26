@@ -894,22 +894,6 @@ impl SubStudioApp {
                         let _ = open::that(&self.config.install_root);
                     }
                 });
-                ui.add_space(14.0);
-
-                ui.label(RichText::new("Discord App ID (Optional)").strong());
-                ui.add_space(4.0);
-                ui.add_sized(
-                    [ui.available_width(), 28.0],
-                    egui::TextEdit::singleline(&mut self.config.discord_client_id_override),
-                );
-                ui.add_space(14.0);
-
-                ui.label(RichText::new("Discord Invite URL (Optional)").strong());
-                ui.add_space(4.0);
-                ui.add_sized(
-                    [ui.available_width(), 28.0],
-                    egui::TextEdit::singleline(&mut self.config.discord_invite_override),
-                );
                 ui.add_space(18.0);
 
                 ui.horizontal(|ui| {
